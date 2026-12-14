@@ -35,8 +35,14 @@ export interface VaultFileSchema {
   auditLogs: AuditLogEntry[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const VAULT_FILE = path.join(DATA_DIR, 'hris-vault.json');
+function getVaultPaths(): { dataDir: string; vaultFile: string } {
+  const configured = process.env['HRIS_DATA_DIR']?.trim();
+  const dataDir = configured ? path.resolve(configured) : path.resolve(process.cwd(), 'data');
+  return {
+    dataDir,
+    vaultFile: path.join(dataDir, 'hris-vault.json'),
+  };
+}
 
 const SENSITIVE_FIELDS = [
   'nidNo',
@@ -69,8 +75,9 @@ export function decryptPersonnelRecord(stored: StoredPersonnel, dek: Buffer): Pe
 }
 
 export async function readVault(): Promise<VaultFileSchema> {
+  const { vaultFile } = getVaultPaths();
   try {
-    const raw = await fs.readFile(VAULT_FILE, 'utf8');
+    const raw = await fs.readFile(vaultFile, 'utf8');
     const parsed = JSON.parse(raw) as VaultFileSchema;
     return parsed;
   } catch {
@@ -87,10 +94,11 @@ export async function readVault(): Promise<VaultFileSchema> {
 }
 
 export async function writeVault(vault: VaultFileSchema): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const tmpFile = path.join(DATA_DIR, `hris-vault.${crypto.randomUUID()}.tmp.json`);
+  const { dataDir, vaultFile } = getVaultPaths();
+  await fs.mkdir(dataDir, { recursive: true });
+  const tmpFile = path.join(dataDir, `hris-vault.${crypto.randomUUID()}.tmp.json`);
   await fs.writeFile(tmpFile, JSON.stringify(vault, null, 2), 'utf8');
-  await fs.rename(tmpFile, VAULT_FILE);
+  await fs.rename(tmpFile, vaultFile);
 }
 
 export function sanitizeOperator(op: StoredOperator): OperatorProfile {

@@ -1,0 +1,229 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify Node environment
+        shell: bash
+        run: |
+          if ! command -v node >/dev/null 2>&1; then
+            echo "ERROR: Node.js could not be detected."
+            exit 1
+          fi
+          if ! command -v npm >/dev/null 2>&1; then
+            echo "ERROR: npm could not be detected."
+            exit 1
+          fi
+          NODE_VER=$(node -v)
+          NPM_VER=$(npm -v)
+          echo "Detected Node.js: $NODE_VER"
+          echo "Detected npm: $NPM_VER"
+          MAJOR=$(node -p "parseInt(process.versions.node.split('.')[0], 10)")
+          if [ -z "$MAJOR" ] || [ "$MAJOR" -lt 20 ]; then
+            echo "ERROR: Node.js 20 or newer is required (found $NODE_VER)."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        shell: bash
+        run: npm ci || npm install
+
+      - name: Build Windows desktop EXE
+        shell: bash
+        run: |
+          npm run build
+          npx electron-builder --win --x64 --publish never
+
+      - name: Verify Windows EXE
+        id: verify_exe
+        shell: bash
+        run: |
+          EXE_PATH=""
+          for dir in release dist; do
+            if [ -d "$dir" ]; then
+              CANDIDATE=$(find "$dir" -maxdepth 1 -type f -iname "*.exe" ! -iname "*uninstall*" | head -n 1 || true)
+              if [ -n "$CANDIDATE" ]; then
+                EXE_PATH="$CANDIDATE"
+                break
+              fi
+            fi
+          done
+
+          if [ -z "$EXE_PATH" ]; then
+            echo "ERROR: No standalone Windows installer .exe found at top level of dist/ or release/."
+            echo "EXE paths discovered inside dist/ and release/:"
+            for dir in dist release; do
+              if [ -d "$dir" ]; then
+                find "$dir" -type f -iname "*.exe" || true
+              fi
+            done
+            exit 1
+          fi
+
+          if [ ! -f "$EXE_PATH" ]; then
+            echo "ERROR: Verified path is not a regular file: $EXE_PATH"
+            exit 1
+          fi
+
+          if [ ! -s "$EXE_PATH" ]; then
+            echo "ERROR: Verified EXE file is empty: $EXE_PATH"
+            exit 1
+          fi
+
+          case "$EXE_PATH" in
+            *.exe|*.EXE) ;;
+            *)
+              echo "ERROR: File does not have .exe extension: $EXE_PATH"
+              exit 1
+              ;;
+          esac
+
+          echo "Verified Windows EXE: $EXE_PATH"
+          echo "exe_path=$EXE_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-exe
+          path: ${{ steps.verify_exe.outputs.exe_path }}
+          if-no-files-found: error
+
+      - name: Prepare EXE release asset
+        id: prepare_release_asset
+        shell: bash
+        run: |
+          SRC_EXE="${{ steps.verify_exe.outputs.exe_path }}"
+          STAGE_DIR="$RUNNER_TEMP/release-asset"
+          mkdir -p "$STAGE_DIR"
+          DEST_EXE="$STAGE_DIR/app-setup.exe"
+          cp "$SRC_EXE" "$DEST_EXE"
+
+          if [ ! -f "$DEST_EXE" ] || [ ! -s "$DEST_EXE" ]; then
+            echo "ERROR: Prepared release asset is missing or empty."
+            exit 1
+          fi
+
+          echo "Prepared release asset: $DEST_EXE"
+          echo "release_exe=$DEST_EXE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish EXE to GitHub Releases
+        id: publish_release
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! command -v gh >/dev/null 2>&1; then
+            echo "ERROR: GitHub CLI (gh) is not available."
+            exit 1
+          fi
+          gh --version
+
+          RELEASE_EXE="${{ steps.prepare_release_asset.outputs.release_exe }}"
+          if [ ! -f "$RELEASE_EXE" ]; then
+            echo "ERROR: Prepared EXE does not exist: $RELEASE_EXE"
+            exit 1
+          fi
+          if [ ! -s "$RELEASE_EXE" ]; then
+            echo "ERROR: Prepared EXE is empty: $RELEASE_EXE"
+            exit 1
+          fi
+          case "$RELEASE_EXE" in
+            *.exe) ;;
+            *)
+              echo "ERROR: Prepared asset does not end in .exe: $RELEASE_EXE"
+              exit 1
+              ;;
+          esac
+          if [ "$(basename "$RELEASE_EXE")" != "app-setup.exe" ]; then
+            echo "ERROR: Release asset filename must be exactly app-setup.exe."
+            exit 1
+          fi
+
+          TAG="win-exe-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          TITLE="Windows EXE Build #${GITHUB_RUN_NUMBER}"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          cat > "$NOTES_FILE" <<EOF
+          Automatically generated Windows desktop installer (.exe) built by GitHub Actions.
+
+          - **Build Run Number:** ${GITHUB_RUN_NUMBER}
+          - **Build Run Attempt:** ${GITHUB_RUN_ATTEMPT}
+          - **Source Commit SHA:** ${GITHUB_SHA}
+          - **Target Platform:** Windows PCs (64-bit)
+          EOF
+
+          gh release create "$TAG" "$RELEASE_EXE" \
+            --target "$GITHUB_SHA" \
+            --title "$TITLE" \
+            --notes-file "$NOTES_FILE" \
+            --latest
+
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_title=$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Report EXE download result
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.publish_release.outcome }}" = "success" ]; then
+            TAG="${{ steps.publish_release.outputs.release_tag }}"
+            TITLE="${{ steps.publish_release.outputs.release_title }}"
+            RELEASE_URL=$(gh release view "$TAG" --json url --jq '.url')
+            DIRECT_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-setup.exe"
+
+            echo "Release Tag: $TAG"
+            echo "Release Title: $TITLE"
+            echo "Release Page URL: $RELEASE_URL"
+            echo "EXE Filename: app-setup.exe"
+            echo "DIRECT WINDOWS EXE DOWNLOAD: $DIRECT_URL"
+            echo "Backup Actions Artifact: windows-app-exe"
+
+            {
+              echo "## DIRECT WINDOWS EXE DOWNLOAD"
+              echo ""
+              echo "- **Direct Download URL:** $DIRECT_URL"
+              echo "- **Release Tag:** $TAG"
+              echo "- **Release Title:** $TITLE"
+              echo "- **Release Page:** $RELEASE_URL"
+              echo "- **EXE Filename:** app-setup.exe"
+              echo "- **Backup Actions Artifact:** \`windows-app-exe\` remains available."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::GitHub Release publishing failed."
+            if [ "${{ steps.verify_exe.outcome }}" = "success" ]; then
+              echo "The Windows EXE build succeeded and the Actions artifact 'windows-app-exe' remains available."
+            else
+              echo "The Windows EXE build did not succeed."
+            fi
+
+            {
+              echo "## Windows EXE Release Status"
+              echo ""
+              echo "WARNING: GitHub Release publishing failed."
+              if [ "${{ steps.verify_exe.outcome }}" = "success" ]; then
+                echo "The Windows EXE build succeeded and the Actions artifact \`windows-app-exe\` remains available."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

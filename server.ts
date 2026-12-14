@@ -1,8 +1,9 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import crypto from 'node:crypto';
+import type http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { createServer as createViteServer } from 'vite';
 import type { AuditLogEntry, OperatorProfile, PersonnelRecord, Role } from './src/types/hris.ts';
 import {
   authenticateOperator,
@@ -173,7 +174,15 @@ function validatePersonnelPayload(body: unknown): { valid: boolean; error?: stri
   return { valid: true, record: normalized };
 }
 
-async function startServer() {
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+}
+
+export async function startServer(
+  options: StartServerOptions = {},
+): Promise<{ server: http.Server; port: number }> {
   const app = express();
   app.use(express.json({ limit: '10mb' }));
 
@@ -660,22 +669,35 @@ async function startServer() {
 
   // Vite / Static Middleware
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = options.distDir ?? path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(3000, '0.0.0.0', () => {
-    console.log('Personnel Biodata HRIS server listening on http://0.0.0.0:3000');
+  const host = options.host ?? '0.0.0.0';
+  const requestedPort = options.port ?? 3000;
+
+  return await new Promise((resolve, reject) => {
+    const server = app.listen(requestedPort, host, () => {
+      const address = server.address() as AddressInfo | null;
+      const actualPort = address?.port ?? requestedPort;
+      console.log(`Personnel Biodata HRIS server listening on http://${host}:${actualPort}`);
+      resolve({ server, port: actualPort });
+    });
+    server.on('error', reject);
   });
 }
 
-startServer();
+const isElectronRuntime = Boolean((process.versions as Record<string, string | undefined>)['electron']);
+if (!isElectronRuntime && process.env['HRIS_EMBEDDED'] !== 'true') {
+  startServer();
+}
