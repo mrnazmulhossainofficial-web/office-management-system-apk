@@ -1,0 +1,8 @@
+{
+  "name": "Remix Personnel Biodata HRIS (30-Point Bilingual)",
+  "description": "Full-stack bilingual (English \u0026 Bangla) Personnel \u0026 Employee Data Management System for 30-point official biodata forms, encrypted local drive storage, and A4 print export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
